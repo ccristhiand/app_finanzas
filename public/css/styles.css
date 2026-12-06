@@ -136,3 +136,6 @@ input, select, textarea {
 @media (max-width: 640px) {
   .btn { padding: 10px 16px; font-size: 13.5px; }
 }
+
+/* El atributo hidden debe ganar a cualquier display definido por clase */
+[hidden] { display: none !important; }

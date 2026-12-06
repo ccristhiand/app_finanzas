@@ -4,11 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dashboard · Finanzas Personales</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#0F766E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/styles.css">
 <link rel="stylesheet" href="css/dashboard.css">
-<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
 </head>
 <body>
 
@@ -33,6 +37,10 @@
       <button class="nav-item" data-view="cuentas">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
         <span>Cuentas</span>
+      </button>
+      <button class="nav-item" data-view="ahorro">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+        <span>Ahorro</span>
       </button>
     </nav>
 
@@ -72,15 +80,26 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
       <span>Cuentas</span>
     </button>
+    <button class="mnav-item" data-view="ahorro">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+      <span>Ahorro</span>
+    </button>
   </nav>
 
   <!-- Main -->
   <main class="main">
 
     <header class="topbar">
-      <div>
-        <h1 id="viewTitle">Dashboard</h1>
-        <p class="topbar-sub" id="viewSubtitle">Resumen financiero del periodo seleccionado</p>
+      <div class="topbar-titulo">
+        <div>
+          <h1 id="viewTitle">Dashboard</h1>
+          <p class="topbar-sub" id="viewSubtitle">Resumen financiero del periodo seleccionado</p>
+        </div>
+        <!-- Solo en pantallas pequeñas (la barra lateral se oculta) -->
+        <button class="topbar-logout" id="btnLogoutMovil" type="button" title="Cerrar sesión" aria-label="Cerrar sesión">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+          <span>Salir</span>
+        </button>
       </div>
 
       <div class="period-picker">
@@ -277,9 +296,26 @@
           <button class="filtro-chip" data-filtro="plan">Plan</button>
           <button class="filtro-chip" data-filtro="generico">Genérico</button>
           <button class="filtro-chip" data-filtro="transferencia">Transferencias</button>
+          <button class="filtro-chip" data-filtro="regularizacion">Regularizaciones</button>
         </div>
+
+        <form class="rango-fechas" id="rangoForm" aria-label="Buscar por rango de fechas">
+          <div class="rango-campo">
+            <label for="rangoDesde">Desde</label>
+            <input type="date" id="rangoDesde">
+          </div>
+          <div class="rango-campo">
+            <label for="rangoHasta">Hasta</label>
+            <input type="date" id="rangoHasta">
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Buscar</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="rangoLimpiar" hidden>Volver al mes</button>
+        </form>
       </div>
 
+      <div class="rango-resumen card" id="rangoResumen" hidden></div>
+
+      <div class="checklist-scroll">
       <div class="mov-header card" id="checklistHeader">
         <div class="mov-header-checkbox"></div>
         <button class="mov-header-col col-concepto" data-sort="concepto">
@@ -304,6 +340,7 @@
       </div>
 
       <div id="checklistContainer"></div>
+      </div>
 
     </section>
 
@@ -322,6 +359,72 @@
       </div>
 
       <div id="cuentasContainer" class="cuentas-grid"></div>
+
+    </section>
+
+    <!-- VISTA: TASA DE AHORRO -->
+    <section class="view" id="view-ahorro" style="display:none;">
+
+      <div class="panel-head-row">
+        <div>
+          <h3 style="font-size:18px;">Tasa de ahorro <span id="ahorroAnioLabel"></span></h3>
+          <p class="panel-sub" id="ahorroModoDesc">Solo lo cobrado y pagado</p>
+        </div>
+        <div class="filtros" role="group" aria-label="Qué movimientos contar">
+          <button class="filtro-chip active" data-modo-ahorro="real">Real</button>
+          <button class="filtro-chip" data-modo-ahorro="plan">Con lo planificado</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid ahorro-kpis">
+        <div class="card kpi">
+          <span class="kpi-label">Tasa de ahorro del año</span>
+          <span class="kpi-value" id="ahKpiTasa">—</span>
+          <span class="kpi-tag" id="ahKpiTasaTag">—</span>
+        </div>
+        <div class="card kpi">
+          <span class="kpi-label">Ahorrado en el año</span>
+          <span class="kpi-value" id="ahKpiAhorro">S/ 0.00</span>
+          <span class="kpi-tag neutral" id="ahKpiIngresos">de S/ 0.00 ingresados</span>
+        </div>
+        <div class="card kpi">
+          <span class="kpi-label">Invertido</span>
+          <span class="kpi-value" id="ahKpiInversion">S/ 0.00</span>
+          <span class="kpi-tag neutral">Cuenta como ahorro</span>
+        </div>
+        <div class="card kpi">
+          <span class="kpi-label">Mejor mes</span>
+          <span class="kpi-value" id="ahKpiMejor">—</span>
+          <span class="kpi-tag success" id="ahKpiMejorTag">—</span>
+        </div>
+      </div>
+
+      <div class="card panel">
+        <h3>Tasa de ahorro por mes</h3>
+        <p class="panel-sub">(Ingresos − gastos y deudas) ÷ ingresos. La línea punteada marca la meta del 20 %.</p>
+        <div class="ahorro-chart" id="ahorroChart"></div>
+      </div>
+
+      <div class="card panel ahorro-tabla-card">
+        <h3>Detalle mensual</h3>
+        <p class="panel-sub">Las transferencias entre cuentas no cuentan; los gastos con tarjeta cuentan el mes de la compra.</p>
+        <div class="ahorro-tabla-wrap">
+          <table class="ahorro-tabla">
+            <thead>
+              <tr>
+                <th scope="col">Mes</th>
+                <th scope="col">Ingresos</th>
+                <th scope="col">Gastos y deudas</th>
+                <th scope="col">Invertido</th>
+                <th scope="col">Ahorro</th>
+                <th scope="col">Tasa</th>
+              </tr>
+            </thead>
+            <tbody id="ahorroTablaBody"></tbody>
+            <tfoot id="ahorroTablaFoot"></tfoot>
+          </table>
+        </div>
+      </div>
 
     </section>
 
@@ -408,15 +511,17 @@
     <form id="movForm" class="modal-form">
       <input type="hidden" id="movId">
 
-      <div class="form-row">
-        <div class="field">
-          <label>Tipo de movimiento</label>
-          <div class="seg-control seg-control-3" id="segTipoMovimiento">
-            <button type="button" class="seg-btn active" data-val="gasto">Gasto</button>
-            <button type="button" class="seg-btn" data-val="ingreso">Ingreso</button>
-            <button type="button" class="seg-btn" data-val="transferencia">Transferencia</button>
-          </div>
+      <div class="field">
+        <label>Tipo de movimiento</label>
+        <div class="seg-control seg-control-4" id="segTipoMovimiento">
+          <button type="button" class="seg-btn active" data-val="gasto">Gasto</button>
+          <button type="button" class="seg-btn" data-val="ingreso">Ingreso</button>
+          <button type="button" class="seg-btn" data-val="transferencia">Transferencia</button>
+          <button type="button" class="seg-btn" data-val="regularizacion" title="Ajusta el saldo de una cuenta al saldo real">Regularización</button>
         </div>
+      </div>
+
+      <div class="form-row" id="filaRegistroEstado">
         <div class="field">
           <label>Tipo de registro</label>
           <div class="seg-control" id="segTipoRegistro">
@@ -424,11 +529,38 @@
             <button type="button" class="seg-btn active" data-val="generico">Genérico</button>
           </div>
         </div>
+        <div class="field">
+          <label>Estado</label>
+          <div class="seg-control" id="segEstado">
+            <button type="button" class="seg-btn active" data-val="pendiente">Pendiente</button>
+            <button type="button" class="seg-btn" data-val="pagado">Pagado</button>
+          </div>
+          <p class="field-note" id="notaEstadoCalculado" style="display:none;">
+            El estado se calcula desde el checklist de detalles.
+          </p>
+        </div>
       </div>
 
       <div class="field">
         <label for="fConcepto">Concepto</label>
         <input type="text" id="fConcepto" placeholder="Ej. Supermercado" required>
+      </div>
+
+      <!-- Regularización: cuenta + saldo real; el sistema calcula la diferencia -->
+      <div id="bloqueRegularizacion" style="display:none;">
+        <div class="form-row">
+          <div class="field">
+            <label for="fCuentaRegularizar">Cuenta a regularizar</label>
+            <select id="fCuentaRegularizar"></select>
+          </div>
+          <div class="field">
+            <label for="fSaldoReal">Saldo real (S/)</label>
+            <input type="number" id="fSaldoReal" step="0.01" placeholder="Lo que ves en tu banco o billetera">
+          </div>
+        </div>
+        <div class="reg-preview" id="regPreview" role="status" aria-live="polite">
+          Elige la cuenta y escribe su saldo real: se registrará un ingreso o una salida por la diferencia.
+        </div>
       </div>
 
       <!-- Ingreso / Gasto: categoría + cuenta afectada -->
@@ -458,7 +590,7 @@
       </div>
 
       <div class="form-row">
-        <div class="field">
+        <div class="field" id="campoMonto">
           <label for="fMonto">Monto (S/)</label>
           <input type="number" id="fMonto" step="0.01" min="0" placeholder="0.00" required>
           <p class="field-note" id="notaMontoCalculado" style="display:none;">
@@ -469,17 +601,6 @@
           <label for="fFecha">Fecha</label>
           <input type="date" id="fFecha" required>
         </div>
-      </div>
-
-      <div class="field">
-        <label for="fEstado">Estado</label>
-        <div class="seg-control" id="segEstado">
-          <button type="button" class="seg-btn active" data-val="pendiente">Pendiente</button>
-          <button type="button" class="seg-btn" data-val="pagado">Pagado</button>
-        </div>
-        <p class="field-note" id="notaEstadoCalculado" style="display:none;">
-          El estado se calcula desde el checklist de detalles.
-        </p>
       </div>
 
       <div class="field">
@@ -593,5 +714,6 @@
 
 <script src="js/api.js"></script>
 <script src="js/dashboard.js"></script>
+<script src="js/pwa.js"></script>
 </body>
 </html>

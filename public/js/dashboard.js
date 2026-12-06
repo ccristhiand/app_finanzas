@@ -3,6 +3,9 @@ requireAuth();
 const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 
 const state = {
+  rango: null,             // { desde, hasta } cuando el Checklist busca por rango de fechas
+  movimientosRango: [],
+  modoAhorro: 'real',  // 'real' = solo pagado, 'plan' = incluye pendientes
   anio: new Date().getFullYear(),
   mes: new Date().getMonth() + 1,
   movimientos: [],
@@ -32,6 +35,8 @@ function init() {
   bindModalDetalle();
   bindModalCuenta();
   bindFiltros();
+  bindAhorro();
+  bindRangoFechas();
   bindOrdenChecklist();
   bindLogout();
   initSocket();
@@ -99,22 +104,28 @@ function cambiarVista(vista) {
   document.getElementById('view-dashboard').style.display = vista === 'dashboard' ? '' : 'none';
   document.getElementById('view-checklist').style.display = vista === 'checklist' ? '' : 'none';
   document.getElementById('view-cuentas').style.display = vista === 'cuentas' ? '' : 'none';
+  document.getElementById('view-ahorro').style.display = vista === 'ahorro' ? '' : 'none';
+  // El reporte de ahorro es anual: el selector de mes no aplica
+  document.getElementById('selectMes').style.display = vista === 'ahorro' ? 'none' : '';
 
-  const titulos = { dashboard: 'Dashboard', checklist: 'Checklist de cumplimiento', cuentas: 'Cuentas' };
+  const titulos = { dashboard: 'Dashboard', checklist: 'Checklist de cumplimiento', cuentas: 'Cuentas', ahorro: 'Ahorro' };
   const subtitulos = {
     dashboard: 'Resumen financiero del periodo seleccionado',
     checklist: 'Marca tus movimientos como pagados en tiempo real',
-    cuentas: 'Saldo de cada cuenta según tus movimientos pagados'
+    cuentas: 'Saldo de cada cuenta según tus movimientos pagados',
+    ahorro: 'Qué parte de tus ingresos logras guardar cada mes'
   };
   document.getElementById('viewTitle').textContent = titulos[vista];
   document.getElementById('viewSubtitle').textContent = subtitulos[vista];
 
   if (vista === 'checklist') renderChecklist();
   if (vista === 'cuentas') renderCuentas();
+  if (vista === 'ahorro') cargarReporteAhorro();
 }
 
 function bindLogout() {
   document.getElementById('btnLogout').addEventListener('click', logout);
+  document.getElementById('btnLogoutMovil').addEventListener('click', logout);
 }
 
 // ---------------- Carga de datos ----------------
@@ -123,7 +134,7 @@ async function cargarCategorias() {
   if (res && res.ok) {
     state.categorias = res.data;
     const select = document.getElementById('fCategoria');
-    select.innerHTML = state.categorias.map(c => `<option value="${c.id}">${c.nombre}</option>`).join('');
+    select.innerHTML = state.categorias.map(c => `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`).join('');
   }
 }
 
@@ -133,7 +144,7 @@ async function cargarCategoriasDetalle() {
     state.categoriasDetalle = res.data;
     const select = document.getElementById('dCategoriaDetalle');
     select.innerHTML = `<option value="">Sin categoría</option>` +
-      state.categoriasDetalle.map(c => `<option value="${c.id}">${c.nombre}</option>`).join('');
+      state.categoriasDetalle.map(c => `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`).join('');
   }
 }
 
@@ -148,6 +159,8 @@ async function cargarMovimientos() {
 
   renderRecientes();
   if (state.vista === 'checklist') renderChecklist();
+  if (state.vista === 'ahorro') cargarReporteAhorro();
+  if (state.rango) await cargarMovimientosRango();
 
   // El saldo de las cuentas depende de los movimientos del mismo periodo
   await cargarCuentas();
@@ -170,6 +183,12 @@ function poblarSelectsDeCuenta() {
   const fCuentaOrigen = document.getElementById('fCuentaOrigen');
   const fCuentaDestino = document.getElementById('fCuentaDestino');
   const dCuenta = document.getElementById('dCuenta');
+  const fCuentaRegularizar = document.getElementById('fCuentaRegularizar');
+  if (fCuentaRegularizar) {
+    const elegida = fCuentaRegularizar.value;
+    fCuentaRegularizar.innerHTML = `<option value="">Elige una cuenta</option>${opciones}`;
+    fCuentaRegularizar.value = elegida;
+  }
 
   if (fCuenta) fCuenta.innerHTML = `<option value="">Sin cuenta</option>${opciones}`;
   if (fCuentaOrigen) fCuentaOrigen.innerHTML = opciones;
@@ -250,11 +269,17 @@ function renderRecientes() {
 
   cont.innerHTML = recientes.map(m => {
     const esTransferencia = m.tipo_movimiento === 'transferencia';
+    const esRegularizacion = m.tipo_movimiento === 'regularizacion';
     const etiqueta = esTransferencia
-      ? `${m.cuenta_origen_nombre || '—'} → ${m.cuenta_destino_nombre || '—'}`
-      : `${m.categoria_nombre || 'Sin categoría'} · ${formatoFecha(m.fecha)}`;
-    const signo = esTransferencia ? '' : (m.tipo_movimiento === 'gasto' ? '- ' : '+ ');
-    const colorPunto = esTransferencia ? '#3B4FCB' : (m.categoria_color || '#999');
+      ? `${escapeHtml(m.cuenta_origen_nombre || '—')} → ${escapeHtml(m.cuenta_destino_nombre || '—')}`
+      : esRegularizacion
+        ? `Regularización · ${escapeHtml(m.cuenta_nombre || '—')} · ${formatoFecha(m.fecha)}`
+        : `${escapeHtml(m.categoria_nombre || 'Sin categoría')} · ${formatoFecha(m.fecha)}`;
+    const claseMonto = esTransferencia ? 'transferencia'
+      : esRegularizacion ? (m.sentido === 'ingreso' ? 'ingreso' : 'gasto')
+      : m.tipo_movimiento;
+    const signo = esTransferencia ? '' : (claseMonto === 'gasto' ? '- ' : '+ ');
+    const colorPunto = esTransferencia ? '#3B4FCB' : esRegularizacion ? '#8A6D1F' : colorSeguro(m.categoria_color, '#999');
 
     return `
     <div class="reciente-row">
@@ -265,7 +290,7 @@ function renderRecientes() {
           <div class="reciente-meta">${etiqueta}</div>
         </div>
       </div>
-      <div class="reciente-monto ${esTransferencia ? 'transferencia' : m.tipo_movimiento}">${signo}${formatoMoneda(m.monto)}</div>
+      <div class="reciente-monto ${claseMonto}">${signo}${formatoMoneda(m.monto)}</div>
     </div>
   `;
   }).join('');
@@ -308,12 +333,15 @@ function renderCuentas() {
       : `<div class="cuenta-saldo ${negativo ? 'negativo' : ''}">${formatoMoneda(c.saldo_actual)}</div>`;
 
     return `
-    <div class="cuenta-card card" style="--cuenta-color:${c.color || '#0F766E'}">
+    <div class="cuenta-card card" style="--cuenta-color:${colorSeguro(c.color)}">
       <div class="cuenta-card-top">
-        <div class="cuenta-icon" style="background:${c.color}1A; color:${c.color}">
+        <div class="cuenta-icon" style="background:${colorSeguro(c.color)}1A; color:${colorSeguro(c.color)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${ICONOS_CUENTA[c.tipo] || ICONOS_CUENTA.otro}</svg>
         </div>
         <div class="cuenta-actions">
+          <button class="btn-icon btn-icon-sm" data-regularizar-cuenta="${c.id}" title="Regularizar: ajustar al saldo real" aria-label="Regularizar ${escapeHtml(c.nombre)}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M12 3v18"/><path d="M5 7h14"/><path d="M5 7l-3 7a3.5 3.5 0 0 0 6 0Z"/><path d="M19 7l-3 7a3.5 3.5 0 0 0 6 0Z"/></svg>
+          </button>
           <button class="btn-icon btn-icon-sm" data-edit-cuenta="${c.id}" title="Editar">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
           </button>
@@ -333,6 +361,9 @@ function renderCuentas() {
 
   cont.querySelectorAll('[data-edit-cuenta]').forEach(el => {
     el.addEventListener('click', () => abrirModalCuenta(el.dataset.editCuenta));
+  });
+  cont.querySelectorAll('[data-regularizar-cuenta]').forEach(el => {
+    el.addEventListener('click', () => abrirModal(null, { tipo: 'regularizacion', cuentaId: el.dataset.regularizarCuenta }));
   });
   cont.querySelectorAll('[data-toggle-activa-cuenta]').forEach(el => {
     el.addEventListener('click', () => cambiarActivaCuenta(el.dataset.toggleActivaCuenta, el.dataset.nuevaActiva === '1'));
@@ -485,9 +516,9 @@ async function eliminarCuenta(id) {
 
 // ---------------- Render: Checklist ----------------
 function bindFiltros() {
-  document.querySelectorAll('.filtro-chip').forEach(chip => {
+  document.querySelectorAll('#view-checklist .filtro-chip').forEach(chip => {
     chip.addEventListener('click', () => {
-      document.querySelectorAll('.filtro-chip').forEach(c => c.classList.remove('active'));
+      document.querySelectorAll('#view-checklist .filtro-chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       state.filtroChecklist = chip.dataset.filtro;
       renderChecklist();
@@ -549,15 +580,16 @@ function renderChecklist() {
   const cont = document.getElementById('checklistContainer');
   actualizarIndicadoresOrden();
 
-  let lista = [...state.movimientos];
+  let lista = [...(state.rango ? state.movimientosRango : state.movimientos)];
   if (state.filtroChecklist === 'pendiente') lista = lista.filter(m => m.estado === 'pendiente');
   if (state.filtroChecklist === 'pagado') lista = lista.filter(m => m.estado === 'pagado');
   if (state.filtroChecklist === 'plan') lista = lista.filter(m => m.tipo_registro === 'plan');
   if (state.filtroChecklist === 'generico') lista = lista.filter(m => m.tipo_registro === 'generico');
   if (state.filtroChecklist === 'transferencia') lista = lista.filter(m => m.tipo_movimiento === 'transferencia');
+  if (state.filtroChecklist === 'regularizacion') lista = lista.filter(m => m.tipo_movimiento === 'regularizacion');
 
   if (lista.length === 0) {
-    cont.innerHTML = `<div class="card empty-state">No hay movimientos que coincidan con este filtro.</div>`;
+    cont.innerHTML = `<div class="card empty-state">${state.rango ? 'No hay movimientos en ese rango de fechas con este filtro.' : 'No hay movimientos que coincidan con este filtro.'}</div>`;
     return;
   }
 
@@ -603,9 +635,15 @@ function iconoChevron(abierto) {
 function filaChecklistHTML(m) {
   const pagado = m.estado === 'pagado';
   const esTransferencia = m.tipo_movimiento === 'transferencia';
+  const esRegularizacion = m.tipo_movimiento === 'regularizacion';
+  const sinDesglose = esTransferencia || esRegularizacion;
   const tieneDetalle = Number(m.tiene_detalle) === 1;
   const detalleAbierto = state.detalleAbiertoId === String(m.id);
-  const signo = esTransferencia ? '' : (m.tipo_movimiento === 'gasto' ? '- ' : '+ ');
+  // Clase de color del monto: la regularización usa su sentido (ingreso/salida)
+  const claseMonto = esTransferencia ? 'transferencia'
+    : esRegularizacion ? (m.sentido === 'ingreso' ? 'ingreso' : 'gasto')
+    : m.tipo_movimiento;
+  const signo = esTransferencia ? '' : (claseMonto === 'gasto' ? '- ' : '+ ');
   const montoStr = `${signo}${formatoMoneda(m.monto)}`;
   const badgeTipo = `<span class="badge ${m.tipo_registro === 'plan' ? 'badge-plan' : 'badge-generico'}">${m.tipo_registro === 'plan' ? 'Plan' : 'Genérico'}</span>`;
   const badgeEstado = `<span class="badge ${pagado ? 'badge-pagado' : 'badge-pendiente'}">${pagado ? 'Pagado' : 'Pendiente'}</span>`;
@@ -613,18 +651,28 @@ function filaChecklistHTML(m) {
     ? `<span class="badge badge-generico">${m.detalles_count} detalle${Number(m.detalles_count) === 1 ? '' : 's'}</span>`
     : '';
   const badgeTransferencia = esTransferencia
-    ? `<span class="badge badge-transferencia">Transferencia</span>` : '';
+    ? `<span class="badge badge-transferencia">Transferencia</span>`
+    : esRegularizacion
+      ? `<span class="badge badge-regularizacion" title="Ajuste de saldo: ${m.sentido === 'ingreso' ? 'ingreso' : 'salida'}">Regularización</span>`
+      : '';
 
   // Columna "categoría": para ingreso/gasto es la categoría normal; para
-  // una transferencia se muestra "cuenta origen → cuenta destino".
+  // una transferencia "cuenta origen → cuenta destino"; para una
+  // regularización, "Ajuste de saldo".
   const columnaCategoria = esTransferencia
     ? `<span class="transferencia-cuentas">${escapeHtml(m.cuenta_origen_nombre || '—')} <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="12" height="12"><path d="M5 12h14M13 6l6 6-6 6"/></svg> ${escapeHtml(m.cuenta_destino_nombre || '—')}</span>`
-    : (m.categoria_nombre || 'Sin categoría');
+    : esRegularizacion
+      ? 'Ajuste de saldo'
+      : escapeHtml(m.categoria_nombre || 'Sin categoría');
 
   const chipCuenta = !esTransferencia && m.cuenta_nombre
     ? `<span class="chip-cuenta">${escapeHtml(m.cuenta_nombre)}</span>` : '';
 
-  const checkbox = tieneDetalle
+  const checkbox = esRegularizacion
+    ? `<div class="mov-checkbox disabled checked" title="La regularización se aplica al instante">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
+      </div>`
+    : tieneDetalle
     ? `<div class="mov-checkbox disabled ${pagado ? 'checked' : ''}" title="Estado calculado desde los detalles">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
       </div>`
@@ -632,9 +680,9 @@ function filaChecklistHTML(m) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
       </div>`;
 
-  // Una transferencia no admite desglose de detalles (no tiene sentido
-  // desglosar un movimiento entre cuentas), así que oculta esos 2 botones.
-  const botonesDetalle = esTransferencia ? '' : `
+  // Transferencias y regularizaciones no admiten desglose de detalles, así
+  // que se ocultan esos 2 botones.
+  const botonesDetalle = sinDesglose ? '' : `
     <button class="btn-icon" data-add-detalle-id="${m.id}" title="Agregar detalle">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="14" height="14"><path d="M12 5v14M5 12h14"/></svg>
     </button>
@@ -644,17 +692,17 @@ function filaChecklistHTML(m) {
 
   const acciones = `
     ${botonesDetalle}
-    <button class="btn-icon" data-edit-id="${m.id}" title="Editar">
+    ${esRegularizacion ? '' : `<button class="btn-icon" data-edit-id="${m.id}" title="Editar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
-    </button>
+    </button>`}
     <button class="btn-icon" data-delete-id="${m.id}" title="Eliminar" style="color:var(--danger)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
     </button>`;
 
-  // Una transferencia no se puede arrastrar (no admite detalles ni puede
-  // convertirse en uno); el resto de movimientos sí.
-  const draggableAttr = esTransferencia ? 'false' : 'true';
-  const tituloDrag = esTransferencia ? '' : 'title="Arrastra este movimiento sobre otro para convertirlo en su detalle"';
+  // Transferencias y regularizaciones no se pueden arrastrar (no admiten
+  // detalles ni pueden convertirse en uno); el resto de movimientos sí.
+  const draggableAttr = sinDesglose ? 'false' : 'true';
+  const tituloDrag = sinDesglose ? '' : 'title="Arrastra este movimiento sobre otro para convertirlo en su detalle"';
 
   return `<div class="mov-row-wrap">
     <div class="mov-row ${pagado ? 'pagado' : ''}" draggable="${draggableAttr}" data-movimiento-id="${m.id}" ${tituloDrag}>
@@ -670,7 +718,7 @@ function filaChecklistHTML(m) {
         <div class="mov-col-fecha">${formatoFecha(m.fecha)}</div>
         <div class="mov-col-estado">${badgeEstado}</div>
         <div class="mov-col-creado" title="Fecha de creación">${formatoFechaHora(m.creado_en)}</div>
-        <div class="mov-monto ${esTransferencia ? 'transferencia' : m.tipo_movimiento}">${montoStr}</div>
+        <div class="mov-monto ${claseMonto}">${montoStr}</div>
         <div class="mov-actions">${acciones}</div>
       </div>
 
@@ -682,7 +730,7 @@ function filaChecklistHTML(m) {
             <div class="movm-concepto ${pagado ? 'pagado-text' : ''}">${escapeHtml(m.concepto)}</div>
             <div class="movm-badges">${badgeTipo} ${badgeTransferencia} ${badgeEstado} ${badgeDetalles} ${chipCuenta}</div>
           </div>
-          <div class="movm-monto ${esTransferencia ? 'transferencia' : m.tipo_movimiento}">${montoStr}</div>
+          <div class="movm-monto ${claseMonto}">${montoStr}</div>
         </div>
         <div class="movm-meta">
           <span class="movm-meta-item">
@@ -746,7 +794,7 @@ function detalleItemHTML(movimientoId, d) {
 
   // Chips de categoría y cuenta
   const chipCategoria = d.categoria_detalle_nombre
-    ? `<span class="chip-categoria-detalle" style="background:${d.categoria_detalle_color || '#0F766E'}1A; color:${d.categoria_detalle_color || 'var(--primary-dark)'}">${escapeHtml(d.categoria_detalle_nombre)}</span>`
+    ? `<span class="chip-categoria-detalle" style="background:${colorSeguro(d.categoria_detalle_color, '#0F766E')}1A; color:${colorSeguro(d.categoria_detalle_color, '#0F766E')}">${escapeHtml(d.categoria_detalle_nombre)}</span>`
     : '';
   const chipCuentaDetalle = d.cuenta_nombre
     ? `<span class="chip-cuenta">${escapeHtml(d.cuenta_nombre)}</span>`
@@ -914,6 +962,17 @@ function bindModal() {
 
   document.getElementById('movForm').addEventListener('submit', guardarMovimiento);
 
+  // Vista previa de la regularización (saldo del sistema vs. saldo real)
+  document.getElementById('fCuentaRegularizar').addEventListener('change', actualizarPreviewRegularizacion);
+  document.getElementById('fFecha').addEventListener('change', () => {
+    if (valorSeg('segTipoMovimiento') === 'regularizacion') actualizarPreviewRegularizacion();
+  });
+  let esperaSaldo;
+  document.getElementById('fSaldoReal').addEventListener('input', () => {
+    clearTimeout(esperaSaldo);
+    esperaSaldo = setTimeout(actualizarPreviewRegularizacion, 300);
+  });
+
   // Confirmación de eliminado (movimiento o detalle)
   document.getElementById('btnCancelarEliminar').addEventListener('click', () => {
     document.getElementById('confirmOverlay').classList.remove('show');
@@ -925,11 +984,31 @@ function bindModal() {
 // (transferencia) según el tipo de movimiento elegido en el formulario.
 function actualizarBloquesPorTipo(tipo) {
   const esTransferencia = tipo === 'transferencia';
-  document.getElementById('bloqueCategoriaCuenta').style.display = esTransferencia ? 'none' : '';
+  const esRegularizacion = tipo === 'regularizacion';
+  const esIngresoGasto = !esTransferencia && !esRegularizacion;
+
+  document.getElementById('bloqueCategoriaCuenta').style.display = esIngresoGasto ? '' : 'none';
   document.getElementById('bloqueTransferencia').style.display = esTransferencia ? '' : 'none';
-  document.getElementById('fCategoria').required = !esTransferencia;
+  document.getElementById('bloqueRegularizacion').style.display = esRegularizacion ? '' : 'none';
+  // En una regularización el monto lo calcula el sistema y siempre queda
+  // aplicada (pagada), así que no se piden monto, tipo de registro ni estado.
+  document.getElementById('campoMonto').style.display = esRegularizacion ? 'none' : '';
+  document.getElementById('filaRegistroEstado').style.display = esRegularizacion ? 'none' : '';
+
+  document.getElementById('fCategoria').required = esIngresoGasto;
   document.getElementById('fCuentaOrigen').required = esTransferencia;
   document.getElementById('fCuentaDestino').required = esTransferencia;
+  document.getElementById('fMonto').required = !esRegularizacion;
+  document.getElementById('fConcepto').required = !esRegularizacion;
+  document.getElementById('fCuentaRegularizar').required = esRegularizacion;
+  document.getElementById('fSaldoReal').required = esRegularizacion;
+  document.getElementById('fConcepto').placeholder = esRegularizacion
+    ? 'Opcional (por defecto: Regularización + cuenta)'
+    : 'Ej. Supermercado';
+
+  document.getElementById('btnGuardar').textContent = esRegularizacion ? 'Regularizar cuenta' : 'Guardar movimiento';
+
+  if (esRegularizacion) actualizarPreviewRegularizacion();
 }
 
 function valorSeg(segId) {
@@ -941,10 +1020,19 @@ function setSeg(segId, valor) {
   });
 }
 
-function abrirModal(id = null) {
+// opciones (solo al crear): { tipo: 'regularizacion', cuentaId } para abrir
+// el formulario ya listo para regularizar una cuenta (botón en Cuentas).
+function abrirModal(id = null, opciones = {}) {
   const form = document.getElementById('movForm');
   form.reset();
   state.editandoId = id;
+
+  // Un movimiento existente no puede convertirse en regularización
+  const btnReg = document.querySelector('#segTipoMovimiento [data-val="regularizacion"]');
+  btnReg.disabled = Boolean(id);
+  btnReg.title = id
+    ? 'Un movimiento existente no puede convertirse en regularización'
+    : 'Ajusta el saldo de una cuenta al saldo real';
 
   const montoInput = document.getElementById('fMonto');
   const segEstado = document.getElementById('segEstado');
@@ -952,7 +1040,7 @@ function abrirModal(id = null) {
   const notaEstado = document.getElementById('notaEstadoCalculado');
 
   if (id) {
-    const m = state.movimientos.find(mov => String(mov.id) === String(id));
+    const m = buscarMovimiento(id);
     if (!m) return;
     document.getElementById('modalTitle').textContent = 'Editar movimiento';
     document.getElementById('movId').value = m.id;
@@ -978,11 +1066,14 @@ function abrirModal(id = null) {
   } else {
     document.getElementById('modalTitle').textContent = 'Nuevo movimiento';
     document.getElementById('movId').value = '';
-    document.getElementById('fFecha').value = new Date().toISOString().slice(0, 10);
-    setSeg('segTipoMovimiento', 'gasto');
+    document.getElementById('fFecha').value = fechaLocalHoy();
+    const tipoInicial = opciones.tipo || 'gasto';
+    document.getElementById('modalTitle').textContent = tipoInicial === 'regularizacion' ? 'Regularizar cuenta' : 'Nuevo movimiento';
+    document.getElementById('fCuentaRegularizar').value = opciones.cuentaId || '';
+    setSeg('segTipoMovimiento', tipoInicial);
     setSeg('segTipoRegistro', 'generico');
     setSeg('segEstado', 'pendiente');
-    actualizarBloquesPorTipo('gasto');
+    actualizarBloquesPorTipo(tipoInicial);
 
     montoInput.readOnly = false;
     notaMonto.style.display = 'none';
@@ -1004,6 +1095,11 @@ async function guardarMovimiento(e) {
 
   const tipoMovimiento = valorSeg('segTipoMovimiento');
   const esTransferencia = tipoMovimiento === 'transferencia';
+
+  if (tipoMovimiento === 'regularizacion') {
+    await guardarRegularizacion();
+    return;
+  }
 
   const payload = {
     concepto: document.getElementById('fConcepto').value.trim(),
@@ -1117,13 +1213,13 @@ function abrirModalDetalle(movimientoId, detalleId = null) {
     setSeg('segDetalleEstado', d.estado);
   } else {
     document.getElementById('modalDetalleTitle').textContent = 'Nuevo detalle';
-    document.getElementById('dFecha').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('dFecha').value = fechaLocalHoy();
     const ahora = new Date();
     document.getElementById('dHora').value = `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`;
     document.getElementById('dCategoriaDetalle').value = '';
 
     // Pre-seleccionar la cuenta del movimiento cabecera si tiene una
-    const mov = state.movimientos.find(m => String(m.id) === String(movimientoId));
+    const mov = buscarMovimiento(movimientoId);
     document.getElementById('dCuenta').value = (mov && mov.cuenta_id) ? mov.cuenta_id : '';
 
     setSeg('segDetalleTipo', 'gasto');
@@ -1259,10 +1355,21 @@ function formatoMonedaCorta(valor) {
   return `S/ ${n.toFixed(0)}`;
 }
 
+// Escapa texto para insertarlo en HTML, incluidas comillas (seguro también
+// dentro de atributos).
 function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Solo acepta colores hex #RRGGBB (se les concatena alfa, p. ej. "1A"); cualquier otra cosa usa el
+// color por defecto. Evita inyectar CSS/HTML a través de atributos style.
+function colorSeguro(color, porDefecto = '#0F766E') {
+  return /^#[0-9a-f]{6}$/i.test(color || '') ? color : porDefecto;
 }
 
 function mostrarToast(mensaje, tipo = 'success') {
@@ -1275,3 +1382,356 @@ function mostrarToast(mensaje, tipo = 'success') {
 }
 
 init();
+// ---------------- Reporte: Tasa de ahorro ----------------
+const META_AHORRO = 20; // % de referencia (regla 50/30/20)
+const MESES_CORTOS = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+
+function bindAhorro() {
+  document.querySelectorAll('[data-modo-ahorro]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('[data-modo-ahorro]').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.modoAhorro = chip.dataset.modoAhorro;
+      cargarReporteAhorro();
+    });
+  });
+}
+
+async function cargarReporteAhorro() {
+  const res = await apiFetch(`/movimientos/reporte/ahorro?anio=${state.anio}&modo=${state.modoAhorro}`);
+  if (res && res.ok) renderReporteAhorro(res.data);
+}
+
+function formatoTasa(tasa) {
+  if (tasa === null || tasa === undefined) return '—';
+  return `${tasa < 0 ? '−' : ''}${Math.abs(tasa).toFixed(1)}%`;
+}
+
+function formatoMonedaConSigno(valor) {
+  return Number(valor) < 0 ? `− ${formatoMoneda(Math.abs(valor))}` : formatoMoneda(valor);
+}
+
+function renderReporteAhorro(data) {
+  document.getElementById('ahorroAnioLabel').textContent = data.anio;
+  document.getElementById('ahorroModoDesc').textContent = data.modo === 'plan'
+    ? 'Incluye lo planificado y pendiente: es una proyección'
+    : 'Solo lo cobrado y pagado';
+
+  // KPIs
+  const tasaAnual = data.anual.tasa;
+  const tag = document.getElementById('ahKpiTasaTag');
+  document.getElementById('ahKpiTasa').textContent = formatoTasa(tasaAnual);
+  if (tasaAnual === null) {
+    tag.textContent = 'Sin ingresos registrados'; tag.className = 'kpi-tag neutral';
+  } else if (tasaAnual >= META_AHORRO) {
+    tag.textContent = `Sobre la meta del ${META_AHORRO}%`; tag.className = 'kpi-tag success';
+  } else if (tasaAnual >= 0) {
+    tag.textContent = `Bajo la meta del ${META_AHORRO}%`; tag.className = 'kpi-tag warning';
+  } else {
+    tag.textContent = 'Gastas más de lo que ingresas'; tag.className = 'kpi-tag danger';
+  }
+
+  const kpiAhorro = document.getElementById('ahKpiAhorro');
+  kpiAhorro.textContent = formatoMonedaConSigno(data.anual.ahorro);
+  kpiAhorro.classList.toggle('negativo', data.anual.ahorro < 0);
+  document.getElementById('ahKpiIngresos').textContent = `de ${formatoMoneda(data.anual.ingresos)} ingresados`;
+  document.getElementById('ahKpiInversion').textContent = formatoMoneda(data.anual.inversion);
+  document.getElementById('ahKpiMejor').textContent = data.mejorMes ? MESES[data.mejorMes.mes - 1] : '—';
+  document.getElementById('ahKpiMejorTag').textContent = data.mejorMes ? `Ahorraste ${formatoTasa(data.mejorMes.tasa)}` : 'Sin datos';
+
+  renderGraficoAhorro(data.meses);
+  renderTablaAhorro(data);
+}
+
+// Barras verticales desde una línea base en 0 %: hacia arriba (verde) si
+// ahorraste, hacia abajo (rojo) si gastaste más de lo que ingresaste.
+// El signo y la dirección de la barra refuerzan el color (no depende solo de él).
+function renderGraficoAhorro(meses) {
+  const cont = document.getElementById('ahorroChart');
+  const tasas = meses.map(m => m.tasa).filter(t => t !== null);
+
+  if (tasas.length === 0) {
+    cont.innerHTML = '<div class="empty-state">Aún no hay ingresos registrados en este año.</div>';
+    return;
+  }
+
+  // Dominio: siempre incluye 0 % y la meta, con un margen arriba/abajo
+  const maxV = Math.max(META_AHORRO, ...tasas) * 1.1;
+  const minV = Math.min(0, ...tasas) * 1.1;
+  const rango = maxV - minV;
+  const pct = (v) => ((maxV - v) / rango) * 100;   // distancia desde arriba, en %
+  const ceroTop = pct(0);
+  const metaTop = pct(META_AHORRO);
+
+  const columnas = meses.map(m => {
+    const nombre = MESES[m.mes - 1];
+    if (m.tasa === null) {
+      const etiqueta = m.sinDatos ? 'sin movimientos' : 'sin ingresos';
+      return `<div class="ah-col vacia" tabindex="0" data-mes="${m.mes}" aria-label="${nombre}: ${etiqueta}"></div>`;
+    }
+    const positivo = m.tasa >= 0;
+    const alto = Math.max((Math.abs(m.tasa) / rango) * 100, 0.6);
+    const posicion = positivo ? `bottom:${100 - ceroTop}%` : `top:${ceroTop}%`;
+    return `<div class="ah-col" tabindex="0" data-mes="${m.mes}" aria-label="${nombre}: tasa de ahorro ${formatoTasa(m.tasa)}">
+      <div class="ah-bar ${positivo ? 'pos' : 'neg'}" style="${posicion}; height:${alto}%"></div>
+    </div>`;
+  }).join('');
+
+  cont.innerHTML = `
+    <div class="ah-plot">
+      <div class="ah-linea-cero" style="top:${ceroTop}%"><span>0%</span></div>
+      <div class="ah-linea-meta" style="top:${metaTop}%"><span>Meta ${META_AHORRO}%</span></div>
+      <div class="ah-cols">${columnas}</div>
+      <div class="ah-tooltip" id="ahTooltip" role="status" hidden></div>
+    </div>
+    <div class="ah-meses" aria-hidden="true">${MESES_CORTOS.map(m => `<span><span class="m-largo">${m}</span><span class="m-corto">${m[0]}</span></span>`).join('')}</div>
+  `;
+
+  const tooltip = document.getElementById('ahTooltip');
+  const plot = cont.querySelector('.ah-plot');
+
+  const mostrar = (col) => {
+    const m = meses[Number(col.dataset.mes) - 1];
+    const titulo = `<strong>${MESES[m.mes - 1]}</strong>`;
+    tooltip.innerHTML = m.tasa === null
+      ? `${titulo}<div class="ah-tt-row">${m.sinDatos ? 'Sin movimientos' : 'Sin ingresos este mes'}</div>`
+      : `${titulo}
+        <div class="ah-tt-tasa">${formatoTasa(m.tasa)}</div>
+        <div class="ah-tt-row"><span>Ingresos</span><span>${formatoMoneda(m.ingresos)}</span></div>
+        <div class="ah-tt-row"><span>Gastos y deudas</span><span>${formatoMoneda(m.consumo)}</span></div>
+        <div class="ah-tt-row"><span>Ahorro</span><span>${formatoMonedaConSigno(m.ahorro)}</span></div>`;
+    tooltip.hidden = false;
+
+    // Centrado sobre la columna, sin salirse del área del gráfico
+    const pr = plot.getBoundingClientRect();
+    const cr = col.getBoundingClientRect();
+    const ancho = tooltip.offsetWidth;
+    let left = cr.left - pr.left + cr.width / 2 - ancho / 2;
+    left = Math.max(0, Math.min(left, pr.width - ancho));
+    tooltip.style.left = `${left}px`;
+    col.classList.add('activa');
+  };
+  const ocultar = (col) => { tooltip.hidden = true; col.classList.remove('activa'); };
+
+  cont.querySelectorAll('.ah-col').forEach(col => {
+    col.addEventListener('mouseenter', () => mostrar(col));
+    col.addEventListener('mouseleave', () => ocultar(col));
+    col.addEventListener('focus', () => mostrar(col));
+    col.addEventListener('blur', () => ocultar(col));
+  });
+}
+
+function renderTablaAhorro(data) {
+  const filas = data.meses.map(m => {
+    if (m.sinDatos) {
+      return `<tr class="sin-datos"><th scope="row">${MESES[m.mes - 1]}</th><td colspan="5">Sin movimientos</td></tr>`;
+    }
+    const neg = m.ahorro < 0;
+    return `<tr>
+      <th scope="row">${MESES[m.mes - 1]}</th>
+      <td>${formatoMoneda(m.ingresos)}</td>
+      <td>${formatoMoneda(m.consumo)}</td>
+      <td>${formatoMoneda(m.inversion)}</td>
+      <td class="${neg ? 'negativo' : ''}">${formatoMonedaConSigno(m.ahorro)}</td>
+      <td class="${m.tasa !== null && m.tasa < 0 ? 'negativo' : ''}">${formatoTasa(m.tasa)}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('ahorroTablaBody').innerHTML = filas;
+
+  const a = data.anual;
+  document.getElementById('ahorroTablaFoot').innerHTML = `<tr>
+    <th scope="row">Total ${data.anio}</th>
+    <td>${formatoMoneda(a.ingresos)}</td>
+    <td>${formatoMoneda(a.consumo)}</td>
+    <td>${formatoMoneda(a.inversion)}</td>
+    <td class="${a.ahorro < 0 ? 'negativo' : ''}">${formatoMonedaConSigno(a.ahorro)}</td>
+    <td class="${a.tasa !== null && a.tasa < 0 ? 'negativo' : ''}">${formatoTasa(a.tasa)}</td>
+  </tr>`;
+}
+
+// ---------------- Checklist: búsqueda por rango de fechas ----------------
+// Busca un movimiento por id en la lista del mes y en la del rango.
+function buscarMovimiento(id) {
+  const igual = (m) => String(m.id) === String(id);
+  return state.movimientos.find(igual) || state.movimientosRango.find(igual) || null;
+}
+
+function bindRangoFechas() {
+  const form = document.getElementById('rangoForm');
+  const desdeInput = document.getElementById('rangoDesde');
+  const hastaInput = document.getElementById('rangoHasta');
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const desde = desdeInput.value;
+    const hasta = hastaInput.value;
+    if (!desde && !hasta) {
+      mostrarToast('Elige al menos una fecha de inicio o de fin', 'error');
+      return;
+    }
+    if (desde && hasta && desde > hasta) {
+      mostrarToast('La fecha de inicio no puede ser posterior a la fecha de fin', 'error');
+      return;
+    }
+    state.rango = { desde, hasta };
+    reiniciarEstadoDetalles();
+    await cargarMovimientosRango();
+  });
+
+  document.getElementById('rangoLimpiar').addEventListener('click', () => {
+    state.rango = null;
+    state.movimientosRango = [];
+    desdeInput.value = '';
+    hastaInput.value = '';
+    reiniciarEstadoDetalles();
+    actualizarUiRango();
+    renderChecklist();
+  });
+}
+
+async function cargarMovimientosRango() {
+  if (!state.rango) return;
+  const params = new URLSearchParams();
+  if (state.rango.desde) params.set('desde', state.rango.desde);
+  if (state.rango.hasta) params.set('hasta', state.rango.hasta);
+
+  const res = await apiFetch(`/movimientos?${params}`);
+  if (!res) return;
+  if (!res.ok) {
+    mostrarToast(res.mensaje || 'No se pudo buscar en ese rango', 'error');
+    return;
+  }
+  state.movimientosRango = res.data;
+  actualizarUiRango();
+  if (state.vista === 'checklist') renderChecklist();
+}
+
+// Muestra el resumen del rango (cuántos movimientos, ingresos, gastos y
+// balance) y el botón para volver al mes seleccionado.
+function actualizarUiRango() {
+  const resumen = document.getElementById('rangoResumen');
+  document.getElementById('rangoLimpiar').hidden = !state.rango;
+  if (!state.rango) {
+    resumen.hidden = true;
+    return;
+  }
+
+  const { desde, hasta } = state.rango;
+  const texto = desde && hasta
+    ? `del ${formatoFecha(desde)} al ${formatoFecha(hasta)}`
+    : desde ? `desde el ${formatoFecha(desde)}` : `hasta el ${formatoFecha(hasta)}`;
+
+  // Sumas en céntimos para evitar errores de redondeo
+  let ingresos = 0, gastos = 0;
+  state.movimientosRango.forEach(m => {
+    const c = Math.round(Number(m.monto) * 100);
+    // Las regularizaciones cuentan como ingreso o gasto según su sentido
+    const tipo = m.tipo_movimiento === 'regularizacion'
+      ? (m.sentido === 'ingreso' ? 'ingreso' : 'gasto')
+      : m.tipo_movimiento;
+    if (tipo === 'ingreso') ingresos += c;
+    if (tipo === 'gasto') gastos += c;
+  });
+  const n = state.movimientosRango.length;
+  const balance = ingresos - gastos;
+
+  resumen.innerHTML = `
+    <div class="rango-resumen-titulo">
+      <strong>${n} movimiento${n === 1 ? '' : 's'}</strong> ${texto}
+      <span class="rango-resumen-nota">El selector de mes no aplica mientras buscas por fechas.</span>
+    </div>
+    <div class="rango-resumen-totales">
+      <span>Ingresos <strong class="txt-ingreso">${formatoMoneda(ingresos / 100)}</strong></span>
+      <span>Gastos <strong class="txt-gasto">${formatoMoneda(gastos / 100)}</strong></span>
+      <span>Balance <strong>${formatoMonedaConSigno(balance / 100)}</strong></span>
+    </div>`;
+  resumen.hidden = false;
+}
+
+// ---------------- Regularización de cuentas ----------------
+// El usuario indica el saldo REAL de una cuenta; el servidor calcula la
+// diferencia con el saldo del sistema a esa fecha y registra un ingreso
+// (si falta dinero en el sistema) o una salida (si sobra).
+
+let consultaPreviewId = 0; // descarta respuestas viejas si el usuario sigue escribiendo
+
+async function actualizarPreviewRegularizacion() {
+  const preview = document.getElementById('regPreview');
+  const cuentaId = document.getElementById('fCuentaRegularizar').value;
+  const saldoTexto = document.getElementById('fSaldoReal').value;
+  const fecha = document.getElementById('fFecha').value;
+
+  preview.className = 'reg-preview';
+  if (!cuentaId) {
+    preview.textContent = 'Elige la cuenta y escribe su saldo real: se registrará un ingreso o una salida por la diferencia.';
+    return;
+  }
+  if (!fecha) {
+    preview.textContent = 'Elige la fecha de la regularización.';
+    return;
+  }
+
+  const consulta = ++consultaPreviewId;
+  const res = await apiFetch(`/cuentas/${encodeURIComponent(cuentaId)}/saldo?fecha=${encodeURIComponent(fecha)}`);
+  if (consulta !== consultaPreviewId) return;
+  if (!res || !res.ok) {
+    preview.textContent = res?.mensaje || 'No se pudo consultar el saldo de la cuenta.';
+    preview.classList.add('error');
+    return;
+  }
+
+  const { nombre, saldo } = res.data;
+  const lineaSistema = `Saldo de <strong>${escapeHtml(nombre)}</strong> en el sistema al ${formatoFecha(fecha)}: <strong>${formatoMonedaConSigno(saldo)}</strong>`;
+
+  if (saldoTexto === '' || Number.isNaN(Number(saldoTexto))) {
+    preview.innerHTML = `${lineaSistema}<br>Escribe el saldo real para ver la diferencia.`;
+    return;
+  }
+
+  const diferencia = Math.round(Number(saldoTexto) * 100) - Math.round(Number(saldo) * 100);
+  if (diferencia === 0) {
+    preview.innerHTML = `${lineaSistema}<br>✓ El saldo real coincide: no hay nada que regularizar.`;
+    preview.classList.add('cuadra');
+  } else if (diferencia > 0) {
+    preview.innerHTML = `${lineaSistema}<br>▲ Se registrará un <strong>ingreso de ${formatoMoneda(diferencia / 100)}</strong> en la cuenta.`;
+    preview.classList.add('ingreso');
+  } else {
+    preview.innerHTML = `${lineaSistema}<br>▼ Se registrará una <strong>salida de ${formatoMoneda(-diferencia / 100)}</strong> de la cuenta.`;
+    preview.classList.add('salida');
+  }
+}
+
+async function guardarRegularizacion() {
+  const cuentaId = document.getElementById('fCuentaRegularizar').value;
+  const saldoReal = document.getElementById('fSaldoReal').value;
+  if (!cuentaId) { mostrarToast('Elige la cuenta a regularizar', 'error'); return; }
+  if (saldoReal === '') { mostrarToast('Escribe el saldo real de la cuenta', 'error'); return; }
+
+  const payload = {
+    tipo_movimiento: 'regularizacion',
+    cuenta_id: Number(cuentaId),
+    saldo_real: saldoReal,
+    fecha: document.getElementById('fFecha').value,
+    concepto: document.getElementById('fConcepto').value.trim(),
+    descripcion: document.getElementById('fDescripcion').value.trim()
+  };
+
+  const res = await apiFetch('/movimientos', { method: 'POST', body: JSON.stringify(payload) });
+  if (res && res.ok) {
+    const m = res.data;
+    const accion = m.sentido === 'ingreso' ? 'ingreso' : 'salida';
+    mostrarToast(`Cuenta regularizada: ${accion} de ${formatoMoneda(m.monto)}`, 'success');
+    cerrarModal();
+  } else {
+    mostrarToast(res?.mensaje || 'No se pudo regularizar la cuenta', 'error');
+  }
+}
+
+// Fecha de hoy (YYYY-MM-DD) según la hora local del dispositivo.
+// No usar toISOString(): devuelve la fecha UTC, que en Perú (UTC−5) ya es
+// "mañana" a partir de las 7 p. m.
+function fechaLocalHoy() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}

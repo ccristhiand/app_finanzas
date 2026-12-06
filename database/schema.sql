@@ -153,18 +153,11 @@ INSERT INTO categorias (nombre, tipo, color, icono) VALUES
   ('Inversion', 'Inversion', '#3B82F6', 'piggy-bank');
 
 -- =========================================================
--- USUARIO ADMINISTRADOR
--- username: cadc | password: Crisal123$
--- Hash bcrypt real (10 rounds), compatible con la librería "bcrypt" / "bcryptjs" de Node.js
+-- USUARIOS
+-- No se incluyen usuarios con contraseña en este script.
+-- Crea el tuyo con:  npm run crear-usuario -- <username> "<nombre>" admin
 -- =========================================================
-INSERT INTO usuarios (username, password_hash, nombre, rol, activo) VALUES
-  ('cadc', '$2b$10$H5S0.96yuAnXfyvp3DHec.LQkdnZPfyAaoGaPtUL/LoQDFjwX.Cqe', 'CRISTHIAN', 'admin', 1);--Crisal123$
 
-INSERT INTO usuarios (username, password_hash, nombre, rol, activo) VALUES
-  ('beva', '$2b$10$H5S0.96yuAnXfyvp3DHec.LQkdnZPfyAaoGaPtUL/LoQDFjwX.Cqe', 'BETZABHE', 'admin', 1);--Crisal123$
-
-INSERT INTO usuarios (username, password_hash, nombre, rol, activo) VALUES
-  ('hanna', '$2b$10$tVH2ZN5TbaJFuFckAJ5xA.AVFDmzGJJmvU69fMpWmzU0O255vixMG', 'LESLIE', 'usuario', 1);--100800
 -- =========================================================
 -- A continuación, ejecutar inserts_movimientos.sql para cargar
 -- la migración completa del plan financiero (plan.xlsx)

@@ -1,7 +1,22 @@
 // server/controllers/cuentas.controller.js
 const pool = require('../config/db');
+const { esTextoValido, esSaldoValido, esMontoValido, esColorValido, esFechaValida } = require('../utils/validacion');
+const { sqlSaldo, paramsSaldo, FILTRO_HASTA_MES, saldoCuentaAFecha } = require('../services/saldos.service');
 
 const TIPOS_VALIDOS = ['efectivo', 'ahorros', 'corriente', 'tarjeta_credito', 'billetera_digital', 'otro'];
+
+// Devuelve un mensaje de error o null si los campos de la cuenta son válidos.
+function validarCamposCuenta({ nombre, tipo, saldo_inicial, color, limite_credito }) {
+  if (!esTextoValido(nombre, 100)) return 'El nombre de la cuenta es obligatorio (máx. 100 caracteres)';
+  if (tipo && !TIPOS_VALIDOS.includes(tipo)) return 'Tipo de cuenta inválido';
+  if (!esSaldoValido(saldo_inicial)) return 'El saldo inicial no es un número válido';
+  if (color && !esColorValido(color)) return 'El color debe tener el formato #RRGGBB';
+  if (limite_credito !== undefined && limite_credito !== null && limite_credito !== '' &&
+      !esMontoValido(limite_credito, { permitirCero: true })) {
+    return 'El límite de crédito debe ser un número positivo';
+  }
+  return null;
+}
 
 function validarDiaMes(valor, nombreCampo) {
   if (valor === undefined || valor === null || valor === '') return null;
@@ -44,18 +59,9 @@ async function listar(req, res) {
 }
 
 // GET /api/cuentas/saldos?anio=2026&mes=6
-// El saldo de cada cuenta se calcula en 4 partes (todas al vuelo, nada guardado):
-//
-// 1. Movimientos SIN detalle donde cuenta_id = esta cuenta
-//    (tipo ingreso/gasto registrado directamente en la cabecera)
-// 2. Detalles de movimientos que tienen su propio cuenta_id = esta cuenta
-//    (tipo ingreso/gasto a nivel de detalle individual)
-// 3. Transferencias ENTRANTES a esta cuenta
-// 4. Transferencias SALIENTES de esta cuenta
-//
-// Retrocompatible: los movimientos sin detalles siguen funcionando igual
-// que antes (cuenta_id en la cabecera). Los nuevos movimientos con detalles
-// donde cada detalle tiene su propia cuenta también se calculan correctamente.
+// Saldo de cada cuenta hasta el mes indicado (incluido). El cálculo
+// (saldo inicial + movimientos, detalles, transferencias y regularizaciones
+// pagadas) vive en services/saldos.service.js.
 async function listarConSaldo(req, res) {
   try {
     const usuario_id = req.usuario.id;
@@ -66,80 +72,11 @@ async function listarConSaldo(req, res) {
       `SELECT
         c.id, c.nombre, c.tipo, c.color, c.saldo_inicial, c.activa,
         c.limite_credito, c.dia_corte, c.dia_pago,
-        c.saldo_inicial + (
-
-          -- PARTE 1: movimientos sin detalle con cuenta directa en la cabecera
-          COALESCE((
-            SELECT SUM(
-              CASE WHEN m.tipo_movimiento = 'ingreso' THEN m.monto ELSE -m.monto END
-            )
-            FROM movimientos m
-            WHERE m.usuario_id = c.usuario_id
-              AND m.cuenta_id = c.id
-              AND m.tiene_detalle = 0
-              AND m.tipo_movimiento IN ('ingreso','gasto')
-              AND m.estado = 'pagado'
-              AND ((m.anio < ?) OR (m.anio = ? AND m.mes <= ?))
-          ), 0)
-
-          +
-
-          -- PARTE 2: detalles con cuenta propia asignada
-          COALESCE((
-            SELECT SUM(
-              CASE WHEN d.tipo_movimiento = 'ingreso' THEN d.monto ELSE -d.monto END
-            )
-            FROM movimiento_detalles d
-            JOIN movimientos m ON m.id = d.movimiento_id
-            WHERE m.usuario_id = c.usuario_id
-              AND d.cuenta_id = c.id
-              AND d.estado = 'pagado'
-              AND ((m.anio < ?) OR (m.anio = ? AND m.mes <= ?))
-          ), 0)
-
-          +
-
-          -- PARTE 3: transferencias entrantes a esta cuenta
-          COALESCE((
-            SELECT SUM(m.monto)
-            FROM movimientos m
-            WHERE m.usuario_id = c.usuario_id
-              AND m.tipo_movimiento = 'transferencia'
-              AND m.cuenta_destino_id = c.id
-              AND m.estado = 'pagado'
-              AND ((m.anio < ?) OR (m.anio = ? AND m.mes <= ?))
-          ), 0)
-
-          -
-
-          -- PARTE 4: transferencias salientes de esta cuenta
-          COALESCE((
-            SELECT SUM(m.monto)
-            FROM movimientos m
-            WHERE m.usuario_id = c.usuario_id
-              AND m.tipo_movimiento = 'transferencia'
-              AND m.cuenta_origen_id = c.id
-              AND m.estado = 'pagado'
-              AND ((m.anio < ?) OR (m.anio = ? AND m.mes <= ?))
-          ), 0)
-
-        ) AS saldo_actual
-
+        ${sqlSaldo(FILTRO_HASTA_MES)} AS saldo_actual
       FROM cuentas c
       WHERE c.usuario_id = ? AND c.activa = 1
       ORDER BY c.nombre`,
-      [
-        // parte 1
-        anio, anio, mes,
-        // parte 2
-        anio, anio, mes,
-        // parte 3
-        anio, anio, mes,
-        // parte 4
-        anio, anio, mes,
-        // WHERE outer
-        usuario_id
-      ]
+      [...paramsSaldo([anio, anio, mes]), usuario_id]
     );
 
     const data = rows.map(r => {
@@ -187,14 +124,9 @@ async function crear(req, res) {
     const usuario_id = req.usuario.id;
     const { nombre, tipo, saldo_inicial, color, limite_credito, dia_corte, dia_pago } = req.body;
 
-    if (!nombre || !nombre.trim()) {
-      return res.status(400).json({ ok: false, mensaje: 'El nombre de la cuenta es obligatorio' });
-    }
-    if (tipo && !TIPOS_VALIDOS.includes(tipo)) {
-      return res.status(400).json({ ok: false, mensaje: 'Tipo de cuenta inválido' });
-    }
-    if (limite_credito !== undefined && limite_credito !== null && limite_credito !== '' && Number(limite_credito) < 0) {
-      return res.status(400).json({ ok: false, mensaje: 'El límite de crédito no puede ser negativo' });
+    const errorCampos = validarCamposCuenta(req.body);
+    if (errorCampos) {
+      return res.status(400).json({ ok: false, mensaje: errorCampos });
     }
 
     let diaCorteValido, diaPagoValido;
@@ -234,8 +166,9 @@ async function actualizar(req, res) {
     if (existe.length === 0) {
       return res.status(404).json({ ok: false, mensaje: 'Cuenta no encontrada' });
     }
-    if (!nombre || !nombre.trim()) {
-      return res.status(400).json({ ok: false, mensaje: 'El nombre de la cuenta es obligatorio' });
+    const errorCampos = validarCamposCuenta(req.body);
+    if (errorCampos) {
+      return res.status(400).json({ ok: false, mensaje: errorCampos });
     }
 
     let diaCorteValido, diaPagoValido;
@@ -327,4 +260,24 @@ async function eliminar(req, res) {
   }
 }
 
-module.exports = { listar, listarConSaldo, crear, actualizar, cambiarActiva, eliminar };
+// GET /api/cuentas/:id/saldo?fecha=YYYY-MM-DD
+// Saldo de una cuenta al cierre de esa fecha (incluida). Lo usa el formulario
+// de regularización para mostrar la diferencia antes de guardarla.
+async function saldoAFecha(req, res) {
+  try {
+    const fecha = req.query.fecha || new Date().toISOString().slice(0, 10);
+    if (!esFechaValida(fecha)) {
+      return res.status(400).json({ ok: false, mensaje: 'La fecha no es válida (formato YYYY-MM-DD)' });
+    }
+    const cuenta = await saldoCuentaAFecha(req.params.id, req.usuario.id, fecha);
+    if (!cuenta) {
+      return res.status(404).json({ ok: false, mensaje: 'Cuenta no encontrada' });
+    }
+    return res.json({ ok: true, data: { id: cuenta.id, nombre: cuenta.nombre, tipo: cuenta.tipo, fecha, saldo: Number(cuenta.saldo) } });
+  } catch (error) {
+    console.error('Error al calcular saldo a fecha:', error);
+    return res.status(500).json({ ok: false, mensaje: 'Error interno del servidor' });
+  }
+}
+
+module.exports = { listar, listarConSaldo, saldoAFecha, crear, actualizar, cambiarActiva, eliminar };

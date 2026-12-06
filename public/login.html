@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Ingresar · Finanzas Personales</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#0F766E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/styles.css">
@@ -129,7 +133,7 @@
         <label for="username">Usuario</label>
         <div class="input-wrap">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21a8 8 0 1 0-16 0"/><circle cx="12" cy="7" r="4"/></svg>
-          <input type="text" id="username" name="username" autocomplete="username" placeholder="cadc" required>
+          <input type="text" id="username" name="username" autocomplete="username" placeholder="tu usuario" required>
         </div>
       </div>
 
@@ -154,59 +158,7 @@
   </div>
 
   <script src="js/api.js"></script>
-  <script>
-    const form = document.getElementById('loginForm');
-    const errorBox = document.getElementById('errorBox');
-    const submitBtn = document.getElementById('submitBtn');
-    const togglePass = document.getElementById('togglePass');
-    const passwordInput = document.getElementById('password');
-
-    if (localStorage.getItem('token')) {
-      window.location.href = 'dashboard.html';
-    }
-
-    togglePass.addEventListener('click', () => {
-      passwordInput.type = passwordInput.type === 'password' ? 'text' : 'password';
-    });
-
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      errorBox.classList.remove('show');
-
-      const username = document.getElementById('username').value.trim();
-      const password = passwordInput.value;
-
-      if (!username || !password) {
-        errorBox.textContent = 'Completa usuario y contraseña.';
-        errorBox.classList.add('show');
-        return;
-      }
-
-      submitBtn.classList.add('loading');
-      submitBtn.disabled = true;
-
-      try {
-        const res = await fetch(`${API_BASE_URL}/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
-        });
-        const data = await res.json();
-
-        if (!data.ok) {
-          throw new Error(data.mensaje || 'No se pudo iniciar sesión');
-        }
-
-        localStorage.setItem('token', data.token);
-        localStorage.setItem('usuario', JSON.stringify(data.usuario));
-        window.location.href = 'dashboard.html';
-      } catch (err) {
-        errorBox.textContent = err.message || 'Usuario o contraseña incorrectos.';
-        errorBox.classList.add('show');
-        submitBtn.classList.remove('loading');
-        submitBtn.disabled = false;
-      }
-    });
-  </script>
+  <script src="js/login.js"></script>
+  <script src="js/pwa.js"></script>
 </body>
 </html>

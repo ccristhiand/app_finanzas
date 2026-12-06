@@ -6,6 +6,7 @@ const { verificarToken } = require('../middleware/auth.middleware');
 router.use(verificarToken);
 
 router.get('/resumen/dashboard', movimientosController.resumenDashboard);
+router.get('/reporte/ahorro', movimientosController.reporteAhorro);
 router.get('/', movimientosController.listar);
 router.get('/:id', movimientosController.obtener);
 router.post('/', movimientosController.crear);

@@ -8,6 +8,7 @@ router.use(verificarToken);
 
 router.get('/saldos', cuentasController.listarConSaldo);
 router.get('/', cuentasController.listar);
+router.get('/:id/saldo', cuentasController.saldoAFecha);
 router.post('/', cuentasController.crear);
 router.put('/:id', cuentasController.actualizar);
 router.patch('/:id/activa', cuentasController.cambiarActiva);

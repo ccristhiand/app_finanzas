@@ -1,5 +1,6 @@
 // server/controllers/categorias_detalle.controller.js
 const pool = require('../config/db');
+const { esTextoValido, esColorValido } = require('../utils/validacion');
 
 async function listar(req, res) {
   try {
@@ -17,8 +18,11 @@ async function listar(req, res) {
 async function crear(req, res) {
   try {
     const { nombre, color } = req.body;
-    if (!nombre || !nombre.trim()) {
-      return res.status(400).json({ ok: false, mensaje: 'El nombre es obligatorio' });
+    if (!esTextoValido(nombre, 100)) {
+      return res.status(400).json({ ok: false, mensaje: 'El nombre es obligatorio (máx. 100 caracteres)' });
+    }
+    if (color && !esColorValido(color)) {
+      return res.status(400).json({ ok: false, mensaje: 'El color debe tener el formato #RRGGBB' });
     }
 
     const [result] = await pool.query(

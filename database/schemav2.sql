@@ -74,7 +74,7 @@ CREATE TABLE movimientos (
   actualizado_en  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_mov_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
   CONSTRAINT fk_mov_categoria FOREIGN KEY (categoria_id) REFERENCES categorias(id),
-  INDEX idx_anio_mes (anio, mes),
+  INDEX idx_usuario_anio_mes (usuario_id, anio, mes),
   INDEX idx_tipo_registro (tipo_registro),
   INDEX idx_estado (estado)
 ) ENGINE=InnoDB;
@@ -247,21 +247,29 @@ INSERT INTO categorias_detalle (nombre, color) VALUES
 
 -- =========================================================
 -- USUARIOS
--- username: cadc  | password: Crisal123$
--- username: beva  | password: Crisal123$
--- username: hanna | password: 100800
--- Hash bcrypt real (10 rounds), compatible con "bcrypt"/"bcryptjs" de Node.js
+-- No se incluyen usuarios con contraseña en este script.
+-- Crea el tuyo con:  npm run crear-usuario -- <username> "<nombre>" admin
+-- (crea también su cuenta "Efectivo" por defecto)
 -- =========================================================
-INSERT INTO usuarios (username, password_hash, nombre, rol, activo) VALUES
-  ('cadc',  '$2b$10$H5S0.96yuAnXfyvp3DHec.LQkdnZPfyAaoGaPtUL/LoQDFjwX.Cqe', 'CRISTHIAN', 'admin', 1);
-
-INSERT INTO usuarios (username, password_hash, nombre, rol, activo) VALUES
-  ('beva',  '$2b$10$H5S0.96yuAnXfyvp3DHec.LQkdnZPfyAaoGaPtUL/LoQDFjwX.Cqe', 'BETZABHE', 'admin', 1);
-
-INSERT INTO usuarios (username, password_hash, nombre, rol, activo) VALUES
-  ('hanna', '$2b$10$tVH2ZN5TbaJFuFckAJ5xA.AVFDmzGJJmvU69fMpWmzU0O255vixMG', 'LESLIE', 'usuario', 1);
 
 -- =========================================================
 -- A continuación, ejecutar inserts_movimientos.sql para cargar
 -- la migración completa del plan financiero (plan.xlsx)
 -- =========================================================
+-- =========================================================
+-- =========================================================
+-- Una regularización ajusta el saldo de UNA cuenta para que coincida con el
+-- saldo real (banco, billetera, efectivo contado). Se guarda como un
+-- movimiento con:
+--   tipo_movimiento = 'regularizacion'
+--   cuenta_id       = cuenta ajustada
+--   monto           = diferencia (siempre positiva)
+--   sentido         = 'ingreso' si el saldo real era mayor (suma a la cuenta)
+--                     'salida'  si el saldo real era menor (resta a la cuenta)
+--   estado          = 'pagado' (el ajuste es inmediato)
+-- Cuenta como un movimiento más en los reportes: sentido 'ingreso' = ingreso,
+-- 'salida' = gasto (dashboard, tasa de ahorro y totales por rango).
+
+ALTER TABLE movimientos
+  MODIFY COLUMN tipo_movimiento ENUM('ingreso','gasto','transferencia','regularizacion') NOT NULL,
+  ADD COLUMN sentido ENUM('ingreso','salida') NULL AFTER tipo_movimiento;
