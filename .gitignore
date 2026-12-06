@@ -4,3 +4,6 @@
 # Volcados/binlogs con datos reales
 database/recuperacion_*.sql
 database/*.binlog
+
+# Configuración local de herramientas
+.claude/
